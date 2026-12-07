@@ -56,8 +56,31 @@ class AuthSession:
         :param session_file: Path to the already loaded seed file.
         :param credentials: Validated seed credentials.
         """
+        return await cls._open(
+            lambda: _cache_path(storage_path, session_file, credentials), credentials
+        )
+
+    @classmethod
+    async def open_imported(
+        cls, storage_path: Path, credentials: Credentials, *, server_id: str, instance_id: str
+    ) -> AuthSession:
+        """
+        Open the rotation cache for one encrypted setup seed without a plaintext seed file.
+
+        :param storage_path: Existing writable Music Assistant storage directory.
+        :param credentials: Validated credentials from encrypted provider setup data.
+        :param server_id: Stable Music Assistant server identity.
+        :param instance_id: Stable provider instance identity on that server.
+        """
+        return await cls._open(
+            lambda: _imported_cache_path(storage_path, server_id, instance_id, credentials),
+            credentials,
+        )
+
+    @classmethod
+    async def _open(cls, get_path: Callable[[], Path], credentials: Credentials) -> AuthSession:
         try:
-            path = await asyncio.to_thread(_cache_path, storage_path, session_file, credentials)
+            path = await asyncio.to_thread(get_path)
             key = (asyncio.get_running_loop(), path)
             state = _SESSIONS.get(key)
             if state is None:
@@ -137,15 +160,32 @@ class AuthSession:
 
 
 def _cache_path(storage: Path, session_file: str, seed: Credentials) -> Path:
-    root = storage.resolve(strict=True)
-    directory = root / _SUBDIR
-    source = Path(__file__).resolve().parent
+    directory = _auth_directory(storage)
     canonical_seed = Path(session_file).resolve(strict=True)
-    if directory.is_relative_to(source) or directory == canonical_seed.parent:
+    if directory == canonical_seed.parent:
         raise ValueError("Invalid Lossless.am session storage location")
-    serialized = json.dumps(
-        [str(canonical_seed), seed.access_token, seed.refresh_token, seed.has_session]
+    return _bound_path(directory, (str(canonical_seed),), seed)
+
+
+def _imported_cache_path(
+    storage: Path, server_id: str, instance_id: str, seed: Credentials
+) -> Path:
+    if not server_id.strip() or not instance_id.strip():
+        raise ValueError("Missing stable Music Assistant identity for imported session")
+    return _bound_path(
+        _auth_directory(storage), ("encrypted-setup-v1", server_id, instance_id), seed
     )
+
+
+def _auth_directory(storage: Path) -> Path:
+    directory = storage.resolve(strict=True) / _SUBDIR
+    if directory.is_relative_to(Path(__file__).resolve().parent):
+        raise ValueError("Invalid Lossless.am session storage location")
+    return directory
+
+
+def _bound_path(directory: Path, identity: tuple[str, ...], seed: Credentials) -> Path:
+    serialized = json.dumps([*identity, seed.access_token, seed.refresh_token, seed.has_session])
     binding = hashlib.sha256(serialized.encode()).hexdigest()
     return directory / f"{binding}.json"
 

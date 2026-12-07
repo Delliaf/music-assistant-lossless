@@ -1,4 +1,4 @@
-"""Load owner-provisioned session files without exposing secrets in logs."""
+"""Validate owner-provisioned session bundles without exposing their contents."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TypeGuard
 
 _JWT_SHAPE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_MAX_IMPORT_BYTES = 20 * 1024
+_BUNDLE_KEYS = {"jwt_access", "jwt_refresh", "has_session", "user_agent"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +20,7 @@ class Credentials:
     """Keep tokens out of representations and outside the provider source tree."""
 
     access_token: str = field(repr=False)
-    user_agent: str
+    user_agent: str = field(repr=False)
     has_session: str = field(default="1", repr=False)
     refresh_token: str | None = field(default=None, repr=False)
 
@@ -48,11 +50,67 @@ def _read(path: str) -> dict[str, object]:
 
 
 def load_credentials(session_file: str, client_file: str) -> Credentials:
-    """Read the seed session and client configuration without changing either file."""
-    data = _read(session_file)
-    config = _read(client_file)
+    """Read the legacy seed and client configuration without changing either file."""
+    return _validate(_read(session_file), _read(client_file).get("user_agent"))
+
+
+def parse_session_bundle(raw: object, user_agent: object = None) -> Credentials:
+    """
+    Validate a bounded, flat JSON object entered in the encrypted setup flow.
+
+    :param raw: Minimal session JSON; not an HAR file or browser profile export.
+    :param user_agent: Optional User-Agent override.
+    """
+    if not isinstance(raw, str) or len(raw) > _MAX_IMPORT_BYTES:
+        raise ValueError("Invalid session JSON size or type")
+    try:
+        size = len(raw.encode("utf-8"))
+    except UnicodeError:
+        raise ValueError("Invalid session JSON encoding") from None
+    if size > _MAX_IMPORT_BYTES:
+        raise ValueError("Session JSON exceeds the size limit")
+    _check_flat_object(raw)
+    try:
+        data: object = json.loads(raw, object_pairs_hook=_unique_entries)
+    except json.JSONDecodeError, RecursionError:
+        raise ValueError("Invalid session JSON") from None
+    if not isinstance(data, dict) or data.keys() - _BUNDLE_KEYS:
+        raise ValueError("Use only the supported fields in a minimal session JSON object")
+
+    agent = _validate_agent(data["user_agent"]) if "user_agent" in data else None
+    if user_agent is not None and not (isinstance(user_agent, str) and not user_agent.strip(" ")):
+        agent = _validate_agent(user_agent)
+    return _validate(data, agent)
+
+
+def _check_flat_object(raw: str) -> None:
+    text = raw.lstrip()
+    if not text.startswith("{"):
+        raise ValueError("Session JSON must be a flat object")
+    in_string = escaped = False
+    for char in text[1:]:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            raise ValueError("Session JSON must not contain nested data")
+
+
+def _unique_entries(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Session JSON contains duplicate fields")
+    return data
+
+
+def _validate(data: dict[str, object], agent: object) -> Credentials:
     access = data.get("jwt_access")
-    agent = config.get("user_agent")
     marker = data.get("has_session", "1")
     if not _is_token(access):
         raise ValueError("Missing or invalid access credential")
@@ -64,10 +122,17 @@ def load_credentials(session_file: str, client_file: str) -> Credentials:
         refresh = candidate
     if not isinstance(marker, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", marker):
         raise ValueError("Invalid session marker")
-    if not isinstance(agent, str) or not 1 <= len(agent) <= 512:
-        raise ValueError("Missing HTTP client identity")
-    if any(ord(char) < 32 or ord(char) > 126 for char in agent):
-        raise ValueError("Invalid HTTP client identity")
     return Credentials(
-        access_token=access, user_agent=agent, has_session=marker, refresh_token=refresh
+        access_token=access,
+        user_agent=_validate_agent(agent),
+        has_session=marker,
+        refresh_token=refresh,
     )
+
+
+def _validate_agent(agent: object) -> str:
+    if not isinstance(agent, str) or len(agent) > 512 or not agent.strip():
+        raise ValueError("Missing or invalid User-Agent")
+    if any(ord(char) < 32 or ord(char) > 126 for char in agent):
+        raise ValueError("Invalid User-Agent")
+    return agent

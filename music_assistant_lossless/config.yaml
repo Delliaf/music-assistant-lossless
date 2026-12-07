@@ -1,0 +1,35 @@
+name: Lossless.am DEV2.11 (separate)
+version: 2.11.0.dev2026120603
+slug: music_assistant_lossless
+description: >-
+  Separate experimental Music Assistant DEV2.11 server with the private Lossless.am provider embedded.
+url: https://lossless.am/
+arch:
+  - amd64
+startup: application
+boot: manual
+init: false
+stage: experimental
+host_network: true
+audio: true
+homeassistant_api: true
+hassio_api: true
+auth_api: true
+hassio_role: manager
+ingress: true
+ingress_port: 8094
+panel_icon: mdi:music-assistant
+panel_title: Lossless.am DEV2.11
+panel_admin: false
+watchdog: http://[HOST]:8095/info
+map:
+  - media:rw
+  - ssl:ro
+backup_exclude:
+  - .cache/*
+options:
+  log_level: info
+  safe_mode: false
+schema:
+  log_level: list(debug|info|warning|error)
+  safe_mode: bool

@@ -1,6 +1,11 @@
 {
   "manifest": {
     "name": "Lossless.am DEV",
-    "description": "Authenticated Lossless.am catalogue and native device quality. Searching can temporarily switch and restore the account's search source; private session files required."
+    "description": "Authenticated Lossless.am catalogue and native device quality. Import your session in the provider setup. Searching can temporarily switch and restore the account's search source."
+  },
+  "errors": {
+    "lossless_session_required": "Paste a session JSON to connect or to replace its User-Agent.",
+    "lossless_session_invalid": "Enter only a minimal session JSON with an access cookie and a valid User-Agent in the bundle or override field. Do not paste an HAR file.",
+    "lossless_session_rejected": "The session could not be activated. Check that it is still valid and try again."
   }
 }

@@ -1,6 +1,8 @@
 """Exercise native device setup and lifecycle against synthetic dependencies."""
 
 import asyncio
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import ANY, AsyncMock, Mock, call
@@ -14,9 +16,16 @@ from music_assistant_models.errors import LoginFailed, ResourceTemporarilyUnavai
 from music_assistant.mass import MusicAssistant
 from subscription_music_dev import provider as module
 from subscription_music_dev import setup_flow
+from subscription_music_dev.auth_session import AuthSession
 from subscription_music_dev.client import LosslessError, NativeQuality
 from subscription_music_dev.credentials import Credentials
-from subscription_music_dev.provider import CONF_DEVICE_ID, CONF_NATIVE_QUALITY, CONF_SOURCE_MODE
+from subscription_music_dev.provider import (
+    CONF_DEVICE_ID,
+    CONF_NATIVE_QUALITY,
+    CONF_SESSION_JSON,
+    CONF_SOURCE_MODE,
+    CONF_USER_AGENT,
+)
 
 _DEVICE_ID = UUID("365623b6-f71d-4ed1-bb60-e4e108986119")
 _SETUP_FILES = {"session_file": "/fixtures/session", "client_config_file": "/fixtures/client"}
@@ -175,7 +184,14 @@ async def test_setup_allocates_distinct_private_device_ids() -> None:
     allocated = set()
     for _ in range(2):
         session = Mock(context=SimpleNamespace(kind="setup", setup_data={}))
-        session.form = AsyncMock(return_value={**_SETUP_FILES, CONF_DEVICE_ID: str(_DEVICE_ID)})
+        session.form = AsyncMock(
+            return_value={
+                CONF_SESSION_JSON: json.dumps(
+                    {"jwt_access": "fixture.access.signature", "user_agent": "Fixture"}
+                ),
+                CONF_DEVICE_ID: str(_DEVICE_ID),
+            }
+        )
         session.finish = AsyncMock()
         await setup_flow.run_setup(session)
         saved = session.finish.await_args.args[0]
@@ -190,12 +206,72 @@ async def test_setup_allocates_distinct_private_device_ids() -> None:
 @pytest.mark.parametrize("saved", [None, str(_DEVICE_ID)])
 async def test_reconfigure_keeps_existing_or_legacy_identity(saved: str | None) -> None:
     """Do not allocate a new device on reconfiguration, including legacy configs."""
-    previous = {CONF_DEVICE_ID: saved} if saved is not None else {}
+    previous = {**_SETUP_FILES, **({CONF_DEVICE_ID: saved} if saved is not None else {})}
     session = Mock(context=SimpleNamespace(kind="reconfigure", setup_data=previous))
-    session.form = AsyncMock(return_value=_SETUP_FILES)
+    session.form = AsyncMock(return_value={CONF_SESSION_JSON: ""})
     session.finish = AsyncMock()
     await setup_flow.run_setup(session)
-    session.finish.assert_awaited_once_with({**_SETUP_FILES, **previous})
+    session.finish.assert_awaited_once_with(previous)
+
+
+async def test_imported_session_takes_precedence_without_legacy_file_io(
+    offline_lifecycle: tuple[Mock, Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Load secure setup data and pass its refresh session to the existing HTTP client."""
+    _, api = offline_lifecycle
+    instance = _instance()
+    refresh = "imported.refresh.signature"
+    bundle = json.dumps(
+        {
+            "jwt_access": "imported.access.signature",
+            "jwt_refresh": refresh,
+            "user_agent": "User-Agent from bundle",
+        }
+    )
+    instance.get_setup_value = {
+        **_SETUP_FILES,
+        CONF_DEVICE_ID: str(_DEVICE_ID),
+        CONF_SESSION_JSON: bundle,
+        CONF_USER_AGENT: "Override",
+    }.get
+    denied = Mock(side_effect=AssertionError("No legacy auth file I/O expected"))
+    open_imported = AsyncMock(return_value=Mock())
+    factory = Mock(return_value=api)
+    monkeypatch.setattr(module, "load_credentials", denied)
+    monkeypatch.setattr(AuthSession, "open", denied)
+    monkeypatch.setattr(AuthSession, "open_imported", open_imported)
+    monkeypatch.setattr(module, "LosslessClient", factory)
+    await instance.handle_async_init()
+    open_imported.assert_awaited_once_with(
+        Path("/fixture/storage"),
+        Credentials("imported.access.signature", "Override", refresh_token=refresh),
+        server_id="fixture-server",
+        instance_id="fixture-instance",
+    )
+    assert factory.call_args.kwargs["auth_session"] is open_imported.return_value
+    assert factory.call_args.kwargs["user_agent"] == "Override"
+    denied.assert_not_called()
+    await instance.unload()
+
+
+async def test_invalid_imported_session_does_not_fall_back_to_legacy(
+    offline_lifecycle: tuple[Mock, Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not silently authenticate to a different seed when saved UI data is malformed."""
+    _, api = offline_lifecycle
+    instance = _instance()
+    instance.get_setup_value = {
+        **_SETUP_FILES,
+        CONF_DEVICE_ID: str(_DEVICE_ID),
+        CONF_SESSION_JSON: "invalid-fixture-private-value",
+    }.get
+    denied = Mock(side_effect=AssertionError("Unexpected legacy fallback"))
+    monkeypatch.setattr(module, "load_credentials", denied)
+    with pytest.raises(LoginFailed, match=r"Invalid Lossless\.am session") as error:
+        await instance.handle_async_init()
+    assert "invalid-fixture-private-value" not in str(error.value)
+    denied.assert_not_called()
+    api.validate.assert_not_awaited()
 
 
 @pytest.mark.parametrize("operation", ["configure_device", "remove_device"])

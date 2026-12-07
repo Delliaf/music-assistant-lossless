@@ -3,7 +3,7 @@
   "domain": "subscription_music_dev",
   "stage": "beta",
   "name": "Lossless.am",
-  "description": "Authenticated Lossless.am catalogue and native device streaming quality. Searches can temporarily switch and restore the account's search source; private session files required.",
+  "description": "Authenticated Lossless.am catalogue and native device streaming quality. Import your session in the secure setup form. Searches can temporarily switch and restore the account's search source.",
   "codeowners": ["@Delliaf"],
   "requirements": [],
   "documentation": "https://lossless.am/",

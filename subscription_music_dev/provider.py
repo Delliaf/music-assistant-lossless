@@ -46,7 +46,7 @@ from music_assistant.models.music_provider import MusicProvider
 
 from .auth_session import AuthSession
 from .client import LosslessClient, LosslessError, NativeQuality
-from .credentials import load_credentials
+from .credentials import Credentials, load_credentials, parse_session_bundle
 from .lossless_catalog import (
     CatalogAlbum,
     CatalogArtist,
@@ -67,6 +67,8 @@ from .source_search import SourceMode, SourceRecoveryError, SourceSearch, Source
 
 CONF_SESSION_FILE = "session_file"
 CONF_CLIENT_FILE = "client_config_file"
+CONF_SESSION_JSON = "session_json"
+CONF_USER_AGENT = "user_agent"
 CONF_DEVICE_ID = "native_device_id"
 CONF_NATIVE_QUALITY = "native_quality"
 CONF_SOURCE_MODE = "source_mode"
@@ -193,24 +195,13 @@ class LosslessMusicProvider(MusicProvider):
 
     async def handle_async_init(self) -> None:
         """Validate login, then register and verify the instance's native stream preference."""
-        session_path = str(self.get_setup_value(CONF_SESSION_FILE) or "")
-        client_path = str(self.get_setup_value(CONF_CLIENT_FILE) or "")
-        if not session_path or not client_path:
-            raise LoginFailed(
-                "Configure private session and client files before adding this source"
-            )
         quality = self._native_quality()
         self._source_mode = self._configured_source_mode()
         device_id = self._native_device_id()
         try:
-            credentials = await asyncio.to_thread(load_credentials, session_path, client_path)
-            auth_session = (
-                await AuthSession.open(Path(self.mass.storage_path), session_path, credentials)
-                if credentials.refresh_token is not None
-                else None
-            )
+            credentials, auth_session = await self._load_auth()
         except OSError, ValueError, TypeError:
-            raise LoginFailed("Session files or private session storage are invalid") from None
+            raise LoginFailed("Invalid Lossless.am session or private session storage") from None
         self._user_agent = credentials.user_agent
         self._http = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
         self._client = LosslessClient(
@@ -241,6 +232,37 @@ class LosslessMusicProvider(MusicProvider):
                 self._raise_source_error(error)
             raise
         self._device_id = device_id
+
+    async def _load_auth(self) -> tuple[Credentials, AuthSession | None]:
+        bundle = self.get_setup_value(CONF_SESSION_JSON)
+        storage = Path(self.mass.storage_path)
+        if bundle is not None:
+            credentials = parse_session_bundle(bundle, self.get_setup_value(CONF_USER_AGENT))
+            if credentials.refresh_token is None:
+                return credentials, None
+            server_id: object = getattr(self.mass, "server_id", None)
+            if not isinstance(server_id, str):
+                raise ValueError("Missing Music Assistant server identity")
+            return credentials, await AuthSession.open_imported(
+                storage,
+                credentials,
+                server_id=server_id,
+                instance_id=self.instance_id,
+            )
+
+        session_path = self.get_setup_value(CONF_SESSION_FILE)
+        client_path = self.get_setup_value(CONF_CLIENT_FILE)
+        if (
+            not isinstance(session_path, str)
+            or not session_path
+            or not isinstance(client_path, str)
+            or not client_path
+        ):
+            raise LoginFailed("Import a Lossless.am session JSON in the provider setup")
+        credentials = await asyncio.to_thread(load_credentials, session_path, client_path)
+        if credentials.refresh_token is None:
+            return credentials, None
+        return credentials, await AuthSession.open(storage, session_path, credentials)
 
     @override
     async def unload(self, is_removed: bool = False) -> None:
