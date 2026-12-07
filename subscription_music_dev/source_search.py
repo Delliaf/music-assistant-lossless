@@ -8,7 +8,7 @@ import logging
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from enum import StrEnum
 from itertools import zip_longest
 from pathlib import Path
@@ -82,6 +82,12 @@ class SourceSearch:
         """Reconcile recovery intent before this account begins new work."""
         async with self._client.source_lock:
             await _settle(self._recover())
+
+    async def read_current[T](self, read: Callable[[], Awaitable[T]]) -> T:
+        """Read account-dependent discovery only after recovery and outside temporary searches."""
+        async with self._client.source_lock:
+            await _settle(self._recover())
+            return await read()
 
     async def search(self, query: str, mode: SourceMode) -> dict[str, Any]:
         """Fetch each selected catalogue at most once and return only after restoration."""

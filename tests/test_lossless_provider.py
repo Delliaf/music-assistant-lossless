@@ -102,6 +102,7 @@ async def test_setup_advertises_only_tested_features(monkeypatch: pytest.MonkeyP
             ProviderFeature.SEARCH,
             ProviderFeature.ARTIST_TOPTRACKS,
             ProviderFeature.BROWSE,
+            ProviderFeature.RECOMMENDATIONS,
             ProviderFeature.LIBRARY_ARTISTS,
             ProviderFeature.LIBRARY_ALBUMS,
             ProviderFeature.LIBRARY_TRACKS,
