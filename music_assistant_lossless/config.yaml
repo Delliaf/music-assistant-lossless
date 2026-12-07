@@ -1,5 +1,5 @@
 name: Lossless.am DEV2.11 (separate)
-version: 2.11.0.dev2026120603
+version: 2.11.0.dev2026120703
 slug: music_assistant_lossless
 description: >-
   Separate experimental Music Assistant DEV2.11 server with the private Lossless.am provider embedded.

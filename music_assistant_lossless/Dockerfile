@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Official DEV2.11 amd64 nightly, pinned to its measured manifest digest.
-FROM ghcr.io/music-assistant/server:nightly@sha256:e6f4c97e83dc7ec9defc6e6ed5e6746dbe2044551660aa4b5974407344162f7f
+FROM ghcr.io/music-assistant/server:nightly@sha256:fb6bf49271453a3cb15c05ce607fb15b59b1a5218467cfafef49847ba6659eca
 
 ARG BUILD_ARCH=amd64
 RUN test "${BUILD_ARCH:-amd64}" = "amd64"
