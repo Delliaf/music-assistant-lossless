@@ -222,6 +222,22 @@ class LosslessClient:
             )
         return await self._cached_request(("search", query), "POST", "/api/search", query=query)
 
+    async def get_discovery(self, section: str) -> dict[str, Any]:
+        """Read a confirmed discovery snapshot for the website's current account source."""
+        if section not in {"new", "popular"}:
+            raise ValueError("Unknown Lossless.am discovery section")
+
+        async def fetch() -> _Payload:
+            async def read() -> _Payload:
+                return await self.get_json(f"/api/{section}")
+
+            if self._source_search is not None:
+                return await self._source_search.read_current(read)
+            async with self.source_lock:
+                return await read()
+
+        return await self._coalesce(("discovery", section), fetch)
+
     async def get_library(self) -> dict[str, Any]:
         """Read the account's aggregated saved albums, artists, and playlists."""
         return await self._cached_request(("collection", "library"), "GET", "/api/me/library")

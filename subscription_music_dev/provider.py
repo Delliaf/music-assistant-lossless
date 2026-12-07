@@ -35,11 +35,16 @@ from music_assistant_models.media_items import (
     Album,
     Artist,
     AudioFormat,
+    BrowseFolder,
+    ItemMapping,
     MediaItemImage,
+    MediaItemType,
     Playlist,
     ProviderMapping,
+    RecommendationFolder,
     SearchResults,
     Track,
+    UniqueList,
 )
 from music_assistant_models.streamdetails import StreamDetails
 
@@ -320,6 +325,49 @@ class LosslessMusicProvider(MusicProvider):
             if MediaType.ARTIST in requested:
                 result.artists = [self._artist(row) for row in parse_artists(payload)[:limit]]
         return result
+
+    @override
+    async def get_recommendations(self) -> list[RecommendationFolder]:
+        """Describe real discovery rows without fetching live service metadata."""
+        rows = (
+            ("new", "Новинки", "mdi:new-box", True),
+            ("popular", "Популярное", "mdi:trending-up", True),
+            ("playlists", "Мои плейлисты", "mdi:playlist-music", False),
+        )
+        return [
+            RecommendationFolder(
+                item_id=item_id,
+                provider=self.instance_id,
+                name=name,
+                icon=icon,
+                path=f"{self.instance_id}://recommendations/{item_id}",
+                is_playable=playable,
+            )
+            for item_id, name, icon, playable in rows
+        ]
+
+    @override
+    async def get_recommendation_items(
+        self, item_id: str
+    ) -> UniqueList[MediaItemType | ItemMapping | BrowseFolder]:
+        """Fetch one real ranked section or the current personal playlist collection."""
+        if item_id == "playlists":
+            return UniqueList([item async for item in self.get_library_playlists()])
+        if item_id not in {"new", "popular"}:
+            raise MediaNotFoundError("Unknown Lossless.am discovery section")
+        with self._catalogue_errors():
+            payload = await self._client.get_discovery(item_id)
+            metadata = payload.get("playlist")
+            if payload.get("error") or not isinstance(metadata, dict):
+                raise LibraryError("Invalid Lossless.am discovery metadata")
+            source = metadata.get("source")
+            if not isinstance(source, str):
+                raise LibraryError("Invalid Lossless.am discovery source")
+            self._playlist(metadata, source)
+            tracks = parse_tracks(payload)
+            if any(row.key.source != source for row in tracks):
+                raise LibraryError("Lossless.am discovery track source changed")
+            return UniqueList([self._track(row) for row in tracks])
 
     @override
     async def sync_library(self, media_type: MediaType) -> None:

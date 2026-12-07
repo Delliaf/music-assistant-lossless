@@ -86,6 +86,12 @@ class _Service:
         rows = [{"source": source, "id": item_id} for item_id in ("0007", "0007", "7")]
         return web.json_response(dict.fromkeys(("tracks", "albums", "artists"), rows))
 
+    async def discovery(self, request: web.Request) -> web.Response:
+        account = self.account(request)
+        source = "alt2" if self.preferences[account] else "main"
+        self.events.append((account, "discovery", source))
+        return web.json_response({"tracks": [{"id": "0007", "source": source}]})
+
     @asynccontextmanager
     async def connect(self, identity: str = "fixture-account") -> AsyncIterator[Any]:
         async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
@@ -123,6 +129,7 @@ async def source_service(aiohttp_server: Any, tmp_path: Path) -> AsyncIterator[_
             web.get("/api/me", service.me),
             web.patch("/api/me/settings", service.patch),
             web.post("/api/search", service.search),
+            web.get("/api/new", service.discovery),
         ]
     )
     server = await aiohttp_server(app)
@@ -299,5 +306,48 @@ async def test_owned_restore_does_not_spend_a_redundant_account_request(
             ("write", False),
             ("read", False),
         ]
+        assert service.preferences[1] is False
+        assert not list(service.state_dir.glob("*.json"))
+
+
+async def test_discovery_waits_until_a_temporary_source_is_restored(
+    source_service: _Service,
+) -> None:
+    """A simultaneous homepage read must never observe the other search catalogue."""
+    service = source_service
+    async with service.connect() as client:
+        search = asyncio.create_task(client.search("blocked", Mode.ALT2))
+        await service.entered.wait()
+        discovery = asyncio.create_task(client.get_discovery("new"))
+        await asyncio.sleep(0)
+        assert service.preferences.get(1) is True
+        assert not any(event == "discovery" for _, event, _ in service.events)
+        service.release.set()
+        await search
+        payload = await discovery
+        assert payload["tracks"][0]["source"] == "main"
+        assert service.preferences[1] is False
+        assert service.events[-1] == (1, "discovery", "main")
+
+
+async def test_discovery_refuses_to_read_with_failed_pending_recovery(
+    source_service: _Service,
+) -> None:
+    """A crash journal is recovered before discovery and a failed restore stops the read."""
+    service = source_service
+    async with service.connect() as client:
+        search = client._source_search  # noqa: SLF001 - exercise real persistent recovery
+        assert search is not None
+        await search._write(  # noqa: SLF001 - create an actual crash-recovery journal
+            _SOURCE._Intent(original=False, attempted=True, owner=search._owner)  # noqa: SLF001
+        )
+        service.preferences[1] = True
+        service.fail = "restore"
+        with pytest.raises(SourceRecoveryError):
+            await client.get_discovery("new")
+        assert not any(event == "discovery" for _, event, _ in service.events)
+        service.fail = ""
+        result = await client.get_discovery("new")
+        assert result["tracks"][0]["source"] == "main"
         assert service.preferences[1] is False
         assert not list(service.state_dir.glob("*.json"))
