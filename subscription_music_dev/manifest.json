@@ -1,0 +1,11 @@
+{
+  "type": "music",
+  "domain": "subscription_music_dev",
+  "stage": "beta",
+  "name": "Lossless.am",
+  "description": "Authenticated Lossless.am catalogue and native device streaming quality. Searches can temporarily switch and restore the account's search source; private session files required.",
+  "codeowners": ["@Delliaf"],
+  "requirements": [],
+  "documentation": "https://lossless.am/",
+  "multi_instance": false
+}
