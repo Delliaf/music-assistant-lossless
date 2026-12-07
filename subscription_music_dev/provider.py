@@ -6,7 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from math import ceil
@@ -36,6 +36,7 @@ from music_assistant_models.media_items import (
     Artist,
     AudioFormat,
     MediaItemImage,
+    Playlist,
     ProviderMapping,
     SearchResults,
     Track,
@@ -47,6 +48,7 @@ from music_assistant.models.music_provider import MusicProvider
 from .auth_session import AuthSession
 from .client import LosslessClient, LosslessError, NativeQuality
 from .credentials import Credentials, load_credentials, parse_session_bundle
+from .library import LibraryError, parse_owned_playlists, unwrap_saved
 from .lossless_catalog import (
     CatalogAlbum,
     CatalogArtist,
@@ -59,6 +61,7 @@ from .lossless_catalog import (
     parse_artist_detail,
     parse_artist_tracks,
     parse_artists,
+    parse_artwork,
     parse_track_detail,
     parse_tracks,
 )
@@ -74,6 +77,7 @@ CONF_NATIVE_QUALITY = "native_quality"
 CONF_SOURCE_MODE = "source_mode"
 _DEVICE_NAMESPACE = UUID("c17480f1-c554-4d10-8567-a65e7f703231")
 _ALBUM_TYPES = {album_type.value: album_type for album_type in AlbumType}
+_ACCOUNT_SOURCE = "account"
 
 
 def encode_key(source: str, item_id: str) -> str:
@@ -297,14 +301,14 @@ class LosslessMusicProvider(MusicProvider):
     @property
     def supported_media_types(self) -> set[MediaType]:
         """Advertise the catalogue types with search and exact detail lookups."""
-        return {MediaType.TRACK, MediaType.ALBUM, MediaType.ARTIST}
+        return {MediaType.TRACK, MediaType.ALBUM, MediaType.ARTIST, MediaType.PLAYLIST}
 
     async def search(
         self, search_query: str, media_types: list[MediaType], limit: int = 5
     ) -> SearchResults:
         """Search requested types with a per-type limit after exact deduplication."""
         result = SearchResults()
-        requested = self.supported_media_types.intersection(media_types)
+        requested = {MediaType.TRACK, MediaType.ALBUM, MediaType.ARTIST}.intersection(media_types)
         if not requested or limit <= 0 or not search_query.strip():
             return result
         with self._catalogue_errors():
@@ -316,6 +320,138 @@ class LosslessMusicProvider(MusicProvider):
             if MediaType.ARTIST in requested:
                 result.artists = [self._artist(row) for row in parse_artists(payload)[:limit]]
         return result
+
+    @override
+    async def sync_library(self, media_type: MediaType) -> None:
+        """Refresh remote collection snapshots before MA imports the selected category."""
+        self._client.invalidate_collection_cache()
+        await super().sync_library(media_type)
+
+    @override
+    async def get_library_artists(self) -> AsyncGenerator[Artist]:
+        """Yield the saved account artists, never artists from arbitrary search results."""
+        with self._catalogue_errors():
+            rows = unwrap_saved(await self._client.get_library(), "artists")
+            items = [self._artist(row) for row in parse_artists({"artists": rows})]
+        for item in items:
+            yield item
+
+    @override
+    async def get_library_albums(self) -> AsyncGenerator[Album]:
+        """Yield complete saved releases from the account library."""
+        with self._catalogue_errors():
+            rows = unwrap_saved(await self._client.get_library(), "albums")
+            items = [self._album(row) for row in parse_albums({"albums": rows})]
+        for item in items:
+            yield item
+
+    @override
+    async def get_library_tracks(self) -> AsyncGenerator[Track]:
+        """Yield saved tracks with exact source identities and no per-track requests."""
+        with self._catalogue_errors():
+            rows = unwrap_saved(await self._client.get_liked_tracks(), "tracks")
+            items = [self._track(row) for row in parse_tracks({"tracks": rows})]
+        for item in items:
+            yield item
+
+    @override
+    async def get_library_playlists(self) -> AsyncGenerator[Playlist]:
+        """Include saved catalogue playlists, owned playlists and the real liked collection."""
+        with self._catalogue_errors():
+            payload = await self._client.get_library()
+            rows = unwrap_saved(payload, "playlists")
+            items = [self._playlist(row, row["source"]) for row in rows]
+            owned = parse_owned_playlists(payload)
+            items.extend(self._playlist(row, _ACCOUNT_SOURCE) for row in owned)
+            items.append(self._liked_playlist())
+        seen: set[str] = set()
+        for item in items:
+            if item.item_id not in seen:
+                seen.add(item.item_id)
+                yield item
+
+    def _liked_playlist(self) -> Playlist:
+        return self._playlist({"id": "liked", "title": "Liked tracks"}, _ACCOUNT_SOURCE)
+
+    def _playlist(self, value: object, source: str) -> Playlist:
+        if not isinstance(value, dict) or source not in {"main", "alt2", _ACCOUNT_SOURCE}:
+            raise LibraryError("Invalid Lossless.am playlist metadata")
+        item_id, title = value.get("id"), value.get("title")
+        if (
+            type(item_id) not in (str, int)
+            or not str(item_id).strip()
+            or not isinstance(title, str)
+            or not title.strip()
+            or (source != _ACCOUNT_SOURCE and value.get("source") != source)
+        ):
+            raise LibraryError("Invalid Lossless.am playlist identity")
+        mapping = self._mapping(TrackKey(source, str(item_id)))
+        item = Playlist(
+            item_id=mapping.item_id,
+            provider=self.instance_id,
+            name=title,
+            provider_mappings={mapping},
+            owner="Lossless.am",
+            is_editable=False,
+            supported_mediatypes={MediaType.TRACK},
+        )
+        if picture := parse_artwork(value.get("picture")):
+            item.metadata.add_image(self._image(picture))
+        return item
+
+    async def _playlist_detail(self, key: TrackKey) -> dict[str, Any]:
+        if key.source == _ACCOUNT_SOURCE:
+            return await self._client.get_user_playlist(key.item_id)
+        if key.source in {"main", "alt2"}:
+            return await self._client.get_catalog_playlist(key.source, key.item_id)
+        raise MediaNotFoundError("Unknown Lossless.am playlist source")
+
+    @override
+    async def get_playlist(self, prov_playlist_id: str) -> Playlist:
+        """Resolve one owned or source-specific playlist without substituting a copy."""
+        key = decode_key(prov_playlist_id)
+        if key == TrackKey(_ACCOUNT_SOURCE, "liked"):
+            return self._liked_playlist()
+        with self._catalogue_errors():
+            payload = await self._playlist_detail(key)
+            if payload.get("error"):
+                raise LibraryError("Invalid Lossless.am playlist response")
+            item = self._playlist(payload.get("playlist"), key.source)
+            if item.item_id != prov_playlist_id:
+                raise LibraryError("Lossless.am playlist identity changed")
+            return item
+
+    @override
+    async def get_playlist_tracks(self, prov_playlist_id: str, page: int = 0) -> list[Track]:
+        """Return the complete observed unpaged response once, preserving repeated tracks."""
+        if page < 0:
+            raise MediaNotFoundError("Invalid Lossless.am playlist page")
+        if page:
+            return []
+        key = decode_key(prov_playlist_id)
+        with self._catalogue_errors():
+            if key == TrackKey(_ACCOUNT_SOURCE, "liked"):
+                rows = unwrap_saved(await self._client.get_liked_tracks(), "tracks")
+            else:
+                payload = await self._playlist_detail(key)
+                item = self._playlist(payload.get("playlist"), key.source)
+                if item.item_id != prov_playlist_id:
+                    raise LibraryError("Lossless.am playlist identity changed")
+                if key.source == _ACCOUNT_SOURCE:
+                    rows = unwrap_saved(payload, "tracks")
+                else:
+                    raw_rows = payload.get("tracks")
+                    if payload.get("error") or not isinstance(raw_rows, list):
+                        raise LibraryError("Invalid Lossless.am playlist track list")
+                    rows = raw_rows
+            tracks = []
+            for position, row in enumerate(rows, 1):
+                track = self._track(parse_tracks({"tracks": [row]})[0])
+                if key.source != _ACCOUNT_SOURCE and decode_key(track.item_id).source != key.source:
+                    raise LibraryError("Lossless.am playlist track source changed")
+                track.position = position
+                tracks.append(track)
+            return tracks
 
     async def get_track(self, prov_track_id: str) -> Track:
         """Resolve exactly the requested namespace and recording ID."""
@@ -511,7 +647,7 @@ class LosslessMusicProvider(MusicProvider):
             self._raise_service_error(error)
         except SourceSearchError as error:
             self._raise_source_error(error)
-        except CatalogError:
+        except CatalogError, LibraryError:
             raise ResourceTemporarilyUnavailable(
                 "Lossless.am returned invalid catalogue metadata"
             ) from None

@@ -280,3 +280,24 @@ async def test_cancellation_and_drain_restore_before_return(
         assert service.preferences == {1: False, 2: True}
         assert service.events[-1] == (1, "read", False)
         assert sum(event == "search" for _, event, _ in service.events) == 1
+
+
+async def test_owned_restore_does_not_spend_a_redundant_account_request(
+    source_service: _Service,
+) -> None:
+    """Restore writes and confirms the original flag without a redundant preliminary GET."""
+    service = source_service
+    async with service.connect() as client:
+        service.events.clear()
+        await client.search("cold", Mode.BOTH)
+        assert [(event, value) for _, event, value in service.events] == [
+            ("read", False),
+            ("search", "cold"),
+            ("write", True),
+            ("read", True),
+            ("search", "cold"),
+            ("write", False),
+            ("read", False),
+        ]
+        assert service.preferences[1] is False
+        assert not list(service.state_dir.glob("*.json"))

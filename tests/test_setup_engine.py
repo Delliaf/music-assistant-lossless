@@ -59,6 +59,12 @@ async def test_real_setup_flow_encrypts_and_reconfigures_without_secret_prefill(
         requests.append((method, path))
         if method == "GET" and path == "/api/me":
             return _response(200, {"user": {"id": 7, "alternative_search": False}})
+        if method == "GET" and path == "/api/me/library":
+            return _response(
+                200, {"artists": [], "albums": [], "playlists": [], "user_playlists": []}
+            )
+        if method == "GET" and path == "/api/me/playlists/liked":
+            return _response(200, {"tracks": []})
         if path.startswith("/api/devices/"):
             if method == "PUT":
                 device.clear()

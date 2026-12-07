@@ -20,6 +20,7 @@ ALLOWLIST = (
     "client.py",
     "credentials.py",
     "icon.svg",
+    "library.py",
     "lossless_catalog.py",
     "lossless_stream.py",
     "manifest.json",

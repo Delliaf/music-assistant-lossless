@@ -222,6 +222,43 @@ class LosslessClient:
             )
         return await self._cached_request(("search", query), "POST", "/api/search", query=query)
 
+    async def get_library(self) -> dict[str, Any]:
+        """Read the account's aggregated saved albums, artists, and playlists."""
+        return await self._cached_request(("collection", "library"), "GET", "/api/me/library")
+
+    async def get_liked_tracks(self) -> dict[str, Any]:
+        """Read the account's liked-track collection."""
+        return await self._cached_request(
+            ("collection", "liked-tracks"), "GET", "/api/me/playlists/liked"
+        )
+
+    async def get_user_playlist(self, playlist_id: str) -> dict[str, Any]:
+        """
+        Read an owned playlist by its exact ID.
+
+        :param playlist_id: Literal playlist ID, preserved as a string.
+        """
+        playlist_id = _query_value(playlist_id)
+        if not playlist_id.strip() or playlist_id.strip() in (".", ".."):
+            raise LosslessError("Invalid playlist ID")
+        path = f"/api/me/playlists/{quote(playlist_id, safe='')}"
+        return await self._cached_request(("collection:user-playlist", playlist_id), "GET", path)
+
+    async def get_catalog_playlist(self, source: str, item_id: str) -> dict[str, Any]:
+        """
+        Read a catalog playlist from the confirmed source-qualified detail route.
+
+        :param source: Exact catalog source identifier.
+        :param item_id: Literal catalog playlist ID.
+        """
+        return await self._get_detail("playlist", source, item_id)
+
+    def invalidate_collection_cache(self) -> None:
+        """Evict personal collection snapshots without clearing other metadata caches."""
+        for key in list(self._cache):
+            if key[0].startswith("collection") or key[0].startswith("/api/playlist/"):
+                del self._cache[key]
+
     async def get_track(self, source: str, item_id: str) -> dict[str, Any]:
         """Fetch track metadata, preserving the literal ID in the quoted path."""
         return await self._get_detail("track", source, item_id)

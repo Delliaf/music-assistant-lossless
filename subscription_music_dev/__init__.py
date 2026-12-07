@@ -19,7 +19,18 @@ if TYPE_CHECKING:
 async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
 ) -> ProviderInstanceType:
-    """Initialize an authenticated, read-only catalogue and streaming source."""
+    """Initialize an authenticated catalogue, personal library and streaming source."""
     return LosslessMusicProvider(
-        mass, manifest, config, {ProviderFeature.SEARCH, ProviderFeature.ARTIST_TOPTRACKS}
+        mass,
+        manifest,
+        config,
+        {
+            ProviderFeature.SEARCH,
+            ProviderFeature.ARTIST_TOPTRACKS,
+            ProviderFeature.BROWSE,
+            ProviderFeature.LIBRARY_ARTISTS,
+            ProviderFeature.LIBRARY_ALBUMS,
+            ProviderFeature.LIBRARY_TRACKS,
+            ProviderFeature.LIBRARY_PLAYLISTS,
+        },
     )

@@ -89,13 +89,24 @@ def _album_row(source: str = "main", item_id: str = "0008") -> dict[str, Any]:
 
 
 async def test_setup_advertises_only_tested_features(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The registered instance enables search and top tracks, not discography or library sync."""
+    """The instance exposes implemented collection features without remote edit promises."""
     factory = Mock()
     monkeypatch.setattr(subscription_music_dev, "LosslessMusicProvider", factory)
     mass, manifest, config = (Mock() for _ in range(3))
     assert await subscription_music_dev.setup(mass, manifest, config) is factory.return_value
     factory.assert_called_once_with(
-        mass, manifest, config, {ProviderFeature.SEARCH, ProviderFeature.ARTIST_TOPTRACKS}
+        mass,
+        manifest,
+        config,
+        {
+            ProviderFeature.SEARCH,
+            ProviderFeature.ARTIST_TOPTRACKS,
+            ProviderFeature.BROWSE,
+            ProviderFeature.LIBRARY_ARTISTS,
+            ProviderFeature.LIBRARY_ALBUMS,
+            ProviderFeature.LIBRARY_TRACKS,
+            ProviderFeature.LIBRARY_PLAYLISTS,
+        },
     )
 
 
@@ -116,7 +127,12 @@ async def test_real_search_maps_tracks_without_stream_urls() -> None:
     assert len(results.tracks) == 2
     assert {decode_key(t.item_id).source for t in results.tracks} == {"main", "alt2"}
     assert p.is_streaming_provider
-    assert p.supported_media_types == {MediaType.TRACK, MediaType.ALBUM, MediaType.ARTIST}
+    assert p.supported_media_types == {
+        MediaType.TRACK,
+        MediaType.ALBUM,
+        MediaType.ARTIST,
+        MediaType.PLAYLIST,
+    }
     assert results.tracks[0].artists[0].name == "Fixture artist"
     assert all(m.url is None for t in results.tracks for m in t.provider_mappings)
     unsupported = await p.search("Fixture", [MediaType.PLAYLIST])

@@ -67,6 +67,11 @@ class CatalogTrack:
     genres: frozenset[str]
 
 
+def parse_artwork(value: object) -> str | None:
+    """Accept only the same public artwork URLs used by catalogue models."""
+    return _picture(value)
+
+
 def parse_tracks(payload: object) -> list[CatalogTrack]:
     """Decode the track list of a search or track detail response."""
     return _parse_list(_records(payload, "tracks"), _parse_track)

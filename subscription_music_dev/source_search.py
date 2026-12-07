@@ -111,7 +111,7 @@ class SourceSearch:
             finally:
                 if switched:
                     try:
-                        await _settle(self._recover())
+                        await _settle(self._recover(restore_owned=True))
                     except SourceRecoveryError:
                         if not cancelled:
                             raise
@@ -138,12 +138,12 @@ class SourceSearch:
         if await self._read() != value:
             raise SourceSearchError("Lossless.am did not confirm the search preference")
 
-    async def _recover(self) -> None:
+    async def _recover(self, *, restore_owned: bool = False) -> None:
         try:
             intent = await asyncio.to_thread(self._load)
             if intent is None:
                 return
-            if await self._read() != intent.original:
+            if restore_owned or await self._read() != intent.original:
                 await self._write(intent._replace(attempted=intent.original))
                 await self._select(value=intent.original)
             await asyncio.to_thread(self._clear)
