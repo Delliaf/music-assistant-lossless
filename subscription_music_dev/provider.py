@@ -629,6 +629,8 @@ class LosslessMusicProvider(MusicProvider):
             track.metadata.explicit = row.explicit
         if row.genres:
             track.metadata.genres = set(row.genres)
+        if row.album is not None and row.album.picture:
+            track.metadata.add_image(self._image(row.album.picture))
         return track
 
     def _artist(self, row: CatalogArtist) -> Artist:

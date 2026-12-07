@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import cast
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 _IMAGE_PATH = re.compile(r"\.(?:avif|gif|jpe?g|png|webp)$", re.IGNORECASE)
 _IMAGE_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}")
@@ -268,7 +268,7 @@ def _picture(value: object) -> str | None:
 
 def _public_image(value: object) -> str | None:
     raw = _text(value)
-    if raw is None or any(c.isspace() or not c.isprintable() or c in "?#\\" for c in raw):
+    if raw is None or any(c.isspace() or not c.isprintable() or c in "#\\" for c in raw):
         return None
     if raw.startswith(("/img/", "/images/")):
         raw = f"https://lossless.am{raw}"
@@ -284,11 +284,37 @@ def _public_image(value: object) -> str | None:
         host.endswith((".localhost", ".local", ".internal", ".lan"))
         or any(not c.isprintable() or c in "?#\\%:;" for c in path)
         or any(part in (".", "..") for part in path.split("/"))
-        or not _IMAGE_PATH.search(path)
         or _NON_ARTWORK.search(f"{host}{path}".lower())
     ):
         return None
-    return raw
+    if host == "cdn-image.zvuk.com" and path == "/pic":
+        public_picture = _zvuk_picture_query(address.query)
+    else:
+        yandex_picture = (
+            host
+            in {"music-avatars.music.yandex.net", "avatars.yandex.net", "avatars.mds.yandex.net"}
+            and path.startswith("/get-music-content/")
+            and re.fullmatch(r"[1-9]\d{0,3}x[1-9]\d{0,3}|orig", path.rsplit("/", 1)[-1])
+        )
+        public_picture = not address.query and bool(_IMAGE_PATH.search(path) or yandex_picture)
+    return raw if public_picture else None
+
+
+def _zvuk_picture_query(query: str) -> bool:
+    """Accept only the observed public image-CDN parameters, never an arbitrary URL query."""
+    try:
+        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=4)
+    except ValueError:
+        return False
+    values = dict(pairs)
+    return (
+        len(pairs) == 4
+        and values.keys() == {"id", "type", "size", "hash"}
+        and bool(re.fullmatch(r"\d{1,32}", values["id"]))
+        and values["type"] in {"release", "artist", "playlist", "track"}
+        and bool(re.fullmatch(r"[1-9]\d{0,3}(?:x[1-9]\d{0,3})?", values["size"]))
+        and bool(re.fullmatch(r"[A-Za-z0-9._-]{1,256}", values["hash"]))
+    )
 
 
 def _object(value: object) -> dict[str, object]:
