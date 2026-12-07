@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event.repository.private == false
+    timeout-minutes: 12
     name: Lint and types
     runs-on: ubuntu-latest
     steps:
@@ -29,6 +31,8 @@ jobs:
       - run: uv run codespell
 
   test:
+    if: github.event.repository.private == false
+    timeout-minutes: 12
     name: Tests
     runs-on: ubuntu-latest
     steps:

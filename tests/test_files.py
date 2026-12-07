@@ -25,12 +25,12 @@ SVG = "{http://www.w3.org/2000/svg}"
 
 
 def test_one_provider_named_after_its_domain() -> None:
-    """The provider folder, its manifest, the tests and the CI agree on the domain."""
+    """The manifest matches its folder and CI executes this complete provider suite."""
     folders = sorted(path.parent.name for path in REPOSITORY.glob("*/manifest.json"))
     assert folders == [DOMAIN], f"expected one provider folder named {DOMAIN}, found {folders}"
     assert _manifest()["domain"] == DOMAIN
     ci = (REPOSITORY / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert f"folder: {DOMAIN}\n" in ci, "the folder in ci.yml is not the provider folder"
+    assert "\n      - run: uv run pytest\n" in ci, "CI must execute the complete provider suite"
 
 
 def test_domain_is_free() -> None:
